@@ -1,0 +1,24 @@
+{
+  "name": "dsh-wallpaper-focus",
+  "version": "0.2.3",
+  "description": "Hide the DSH interface without requiring wallpaper, with a floating conversation dashboard.",
+  "private": true,
+  "type": "module",
+  "engines": { "dsh": "^0.2.2-rc.5" },
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": ["index.js", "client.js", "cordis.patch.yml", "locale", "icon.svg"],
+  "scripts": { "verify": "node --check index.js && node --check client.js && node --test" },
+  "dsh": {
+    "bundle": { "patch": "./cordis.patch.yml" },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": ["@deepseek-ai/dsh-client-ui-slots", "@deepseek-ai/dsh-client-locale"]
+    }
+  }
+}
