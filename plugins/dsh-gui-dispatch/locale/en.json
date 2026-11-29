@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "GUI Dispatch",
+    "description": "Deliver tasks between GUI sessions, grouped by workspaces, with token-lean returns."
+  }
+}

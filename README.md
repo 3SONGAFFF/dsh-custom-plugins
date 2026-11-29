@@ -5,6 +5,7 @@
 | 插件 | 用途 | 已验证基线 | 下载 |
 | --- | --- | --- | --- |
 | [专注模式 · 只看壁纸](plugins/dsh-wallpaper-focus/) | 收起 DSH 界面，在浮窗查看会话状态和进行有限的会话操作；不依赖壁纸引擎。 | DSH Desktop `0.2.2-rc.5`；其他版本未验证。 | [0.2.3 的 Release](https://github.com/3SONGAFFF/dsh-custom-plugins/releases/tag/dsh-wallpaper-focus-v0.2.3) |
+| [GUI 派单](plugins/dsh-gui-dispatch/) | 同一 DSH 宿主内的会话派单，默认定向授权、逐单人工放行。 | 包声明 DSH `>=0.2.1-0 <0.3.0-0`；本次未做隔离实装。 | [0.2.0 的 Release](https://github.com/3SONGAFFF/dsh-custom-plugins/releases/tag/dsh-gui-dispatch-v0.2.0) |
 
 ## 下载、核验和安装
 

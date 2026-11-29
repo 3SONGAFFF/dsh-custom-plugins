@@ -1,0 +1,12 @@
+# dsh-gui-dispatch bundle patch: one host row + one client half.
+#
+# `config` is validated against the plugin's Schemastery `Config` export.
+# Field effect: defaultMaxChars caps returned / receipt text, defaultWaitMs is
+# the fallback wait timeout when a call omits `timeoutMs`.
+- insert:
+    - id: gui-dispatch
+      name: dsh-gui-dispatch
+      config:
+        defaultMaxChars: 2000
+        defaultWaitMs: 180000
+        explicitApproval: true

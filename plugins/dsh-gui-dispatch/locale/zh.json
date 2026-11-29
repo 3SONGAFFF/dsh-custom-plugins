@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "GUI 会话投递 / GUI Dispatch",
+    "description": "在多个 GUI 会话之间投递任务：工作区、会话簿、token 友好的返回"
+  }
+}
