@@ -10,6 +10,7 @@
 //   └───────────────┴────────────────────────────┘
 //
 // Bilingual (zh/en) and dark-mode aware through theme tokens.
+function registerDispatchClient(createCanvasClient = null) {
 window.__ModuleLoader__.load({
   id: 'dsh-gui-dispatch',
   factory: (require) => {
@@ -2588,8 +2589,11 @@ window.__ModuleLoader__.load({
     void SupervisorPanel
 
     function apply(ctx) {
-      // 唯一入口：设置侧栏只保留一行「大总管控制台」。
-      // 会话、通讯、汇报、待确认、工具都在这个控制台内按分类折叠。
+      if (createCanvasClient) {
+        createCanvasClient(require).installCanvasClient(ctx, call)
+        return
+      }
+      // Unbundled source remains available to the legacy component regression fixtures.
       ctx.slots.inject('settings.section', () => ctx.slots.register({
         name: 'settings.section',
         id: 'gui-dispatch-console',
@@ -2601,6 +2605,9 @@ window.__ModuleLoader__.load({
     exports.name = 'gui-dispatch'
     exports.apply = apply
     exports.inject = ['slots', 'locale']
+    if (createCanvasClient) exports.inject.push('sidebarRightTabs')
     return module.exports
   },
 })
+}
+registerDispatchClient()

@@ -1,3 +1,5 @@
 node_modules/
 *.bak*
 *.tmp-*
+lib/client.bundle.js
+lib/client.third-party-notices.txt

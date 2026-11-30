@@ -22,6 +22,7 @@ import Schema from '@deepseek-ai/schemastery'
 import { installOutbox } from './outbox.js'
 import { readBuildInfo } from './build-info.js'
 import { createApprovedDispatchHost } from './approved-dispatch-host.js'
+import { MAX_COMMAND_BYTES, boardFailure } from './dispatch-canvas-state.js'
 import { createPersistentBuffer, enqueuePersistent, persistentSize } from './report-buffer-persist.js'
 import { createRateLimiter, loadLearned } from './report-rate-limit.js'
 import { createUnconfirmedStore, unconfirmedSize, listUnconfirmed, confirmDelivery, discardDelivery, moveToUnconfirmed, pruneUnconfirmed } from './report-unconfirmed.js'
@@ -2021,7 +2022,7 @@ function registerTools(ctx, service, approved) {
     // a `type: 'string'` schema rejects the `{ workspaces: [...] }` object.
     output: { schema: { type: 'string' }, render: (_args, value) => text(value) },
     async execute(_args, exec) {
-      if (approved) return JSON.stringify({ targets: await approved.targets(currentSessionOf(exec), exec?.signal) })
+      if (approved) return JSON.stringify({ targets: await approved.targets(exec?.agent?.id, exec?.signal) })
       return JSON.stringify(service.list())
     },
   }))
@@ -2029,15 +2030,14 @@ function registerTools(ctx, service, approved) {
   if (approved) {
     register(defineTool({
       name: 'gui_send',
-      description: 'Propose a GUI dispatch only. This tool creates a draft and does not send. Use an exact authorized session ID and share only necessary task text. Request the native human review separately with gui_request_dispatch_review.',
+      description: 'Dispatch using the host-authorized direction and its current policy. Draft means not sent: request native review separately. Submitted means accepted by the host, not finished. Do not retry uncertain submissions. Use an exact session ID and share only necessary task text.',
       parameters: {
         sessionId: { type: 'string', description: 'Exact authorized destination session ID.', required: true },
-        text: { type: 'string', description: 'Exact text for the user to review. No session transcript or unrelated context.', required: true },
+        text: { type: 'string', description: 'Exact task text. No session transcript or unrelated context.', required: true },
       },
       output: { schema: { type: 'string' }, render: (_args, value) => text(value) },
       async execute(args, exec) {
-        const item = await approved.draft(currentSessionOf(exec), normalizeSessionId(args.sessionId), args.text, exec?.signal)
-        return JSON.stringify({ id: item.id, status: 'draft', submitted: false })
+        return JSON.stringify(await approved.send(exec?.agent?.id, args.sessionId, args.text, exec))
       },
     }))
     register(defineTool({
@@ -2046,7 +2046,7 @@ function registerTools(ctx, service, approved) {
       parameters: { id: { type: 'string', description: 'Draft ID returned by gui_send in this session.', required: true } },
       output: { schema: { type: 'string' }, render: (_args, value) => text(value) },
       async execute(args, exec) {
-        return JSON.stringify({ id: args.id, status: await approved.review(args.id, currentSessionOf(exec), exec) })
+        return JSON.stringify({ id: args.id, status: await approved.review(args.id, exec?.agent?.id, exec) })
       },
     }))
     return () => { for (const dispose of disposers) { try { dispose() } catch { /* ignore */ } } }
@@ -2129,17 +2129,29 @@ function trusted(request) {
   } catch { return false }
 }
 
-async function readBody(request) {
+async function readBody(request, maxBytes = 1024 * 1024) {
   const chunks = []
   let size = 0
-  for await (const chunk of request) {
+  // Do not let Node's async iterator destroy the socket before a 413 reply.
+  const stream = typeof request.iterator === 'function' ? request.iterator({ destroyOnReturn: false }) : request
+  for await (const chunk of stream) {
     size += chunk.length
-    if (size > 1024 * 1024) throw new Error('body too large')
+    if (size > maxBytes) {
+      request.resume?.()
+      boardFailure('payload-too-large', '请求正文超出长度限制。')
+    }
     chunks.push(chunk)
   }
   if (size === 0) return {}
   const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'))
   return parsed && typeof parsed === 'object' ? parsed : {}
+}
+
+function readBoardCommand(request) {
+  if (String(request.headers['content-type']).split(';')[0].trim().toLowerCase() !== 'application/json') {
+    boardFailure('content-type', '画布命令要求 JSON 请求。')
+  }
+  return readBody(request, MAX_COMMAND_BYTES)
 }
 
 // One prefix route, dispatching internally — the shape the host's webServer
@@ -2195,7 +2207,7 @@ function mountRoutes(ctx, service, approved, strict = Boolean(approved)) {
       // Strict mode protects the settings and ledger with native browser
       // admission as well as the existing loopback fence. It never exposes
       // an HTTP approval or uses a client-supplied actor for sending.
-      if (strict) {
+      if (strict || rest === '/board' || rest.startsWith('/board/')) {
         const connection = ctx.get('connection')
         const admission = connection?.admit?.(request)
         if (!connection?.browserPeer || admission?.peer !== connection.browserPeer) {
@@ -2205,12 +2217,20 @@ function mountRoutes(ctx, service, approved, strict = Boolean(approved)) {
       if (rest === '/board' && method === 'GET') {
         return reply(response, 200, { ok: true, ...(approved ? await approved.snapshot() : { enabled: false }) })
       }
-      if (approved && method === 'POST' && ['/board/assign', '/board/grant', '/board/revoke'].includes(rest)) {
-        await approved.edit(rest.slice('/board/'.length), await readBody(request))
+      if (rest === '/board/relations' && method === 'GET') {
+        const id = url.searchParams.get('sessionId')
+        const sessionId = url.searchParams.getAll('sessionId').length === 1 && id?.length <= 256 && normalizeSessionId(id) === id ? id : null
+        return reply(response, 200, { ok: true, ...(approved ? await approved.relations(sessionId) : { enabled: false, available: false, rows: [] }) })
+      }
+      if (approved && method === 'POST' && rest === '/board/command') {
+        return reply(response, 200, { ok: true, ...await approved.command(await readBoardCommand(request)) })
+      }
+      if (approved && method === 'POST' && ['/board/assign', '/board/revoke'].includes(rest)) {
+        await approved.edit(rest.slice('/board/'.length), await readBoardCommand(request))
         return reply(response, 200, { ok: true })
       }
       if (strict && method === 'POST' && ['/dispatch', '/keepalive/wake', '/keepalive/tick', '/report-buffer/drain'].includes(rest)) {
-        return reply(response, 409, { ok: false, code: 'board/legacy-paused', error: '显式审批模式暂停旧直发、主动探活和汇报投递。' })
+        return reply(response, 409, { ok: false, code: 'board/legacy-paused', error: '画布授权模式暂停旧直发、主动探活和汇报投递。' })
       }
       // GET /events — SSE 推送「会话集合变了」。
       //
@@ -2431,7 +2451,9 @@ function mountRoutes(ctx, service, approved, strict = Boolean(approved)) {
       return reply(response, 404, { ok: false, error: `no route: ${method} ${rest}` })
     } catch (error) {
       // 把错误码一并返回，调用方可据此区分饱和/授权/校验失败。
-      return reply(response, 400, {
+      const status = ['board/conflict', 'board/concurrent-write', 'board/stale'].includes(error?.code) ? 409
+        : error?.code === 'board/payload-too-large' ? 413 : error?.code === 'board/content-type' ? 415 : 400
+      return reply(response, status, {
         ok: false,
         error: String(error?.message ?? error),
         ...(error?.code ? { code: String(error.code) } : {}),
@@ -2656,7 +2678,9 @@ export function apply(ctx, config) {
     const dispose = ['api-session/added', 'api-session/removed', 'api-session/status']
       .map((name) => ctx.on(name, refresh))
     dispose.push(ctx.on('domain/changed', (change) => { if (change?.domain === 'workspace') refresh() }))
-    dispose.push(ctx.on('session/event', (_session, event) => { if (event?.type === 'session/title') refresh() }))
+    dispose.push(ctx.on('session/event', (_session, event) => {
+      if (event?.type === 'session/title' || event?.type === 'turn/start') refresh()
+    }))
     return () => {
       if (pending) clearTimeout(pending)
       for (const release of dispose) if (typeof release === 'function') release()
@@ -2705,12 +2729,16 @@ export function apply(ctx, config) {
   // 必须在落盘守卫【之前】注册，这样守卫收到 turn/end 时统计已就绪。
   ctx.effect(() => {
     if (typeof ctx.on !== 'function') return () => {}
-    return ctx.on('session/event', (session, event) => {
+    const releaseEvents = ctx.on('session/event', (session, event) => {
       const sessionId = session?.id
       if (typeof sessionId !== 'string') return
       approved?.observe(sessionId, event)
       service.noteTurnEvent(sessionId, event, Date.now())
     })
+    const releaseDisposal = approved && ctx.on('agent/disposed', ({ agent }) => {
+      if (typeof agent?.id === 'string') approved.forgetOrigin(agent.id)
+    })
+    return () => { releaseEvents?.(); releaseDisposal?.() }
   }, 'gui-dispatch: turn stats')
 
   // 落盘守卫：事件驱动（session/event → turn/end），不轮询。

@@ -1,26 +1,25 @@
 # GUI 派单 / GUI Session Dispatch
 
-在同一个 DeepSeek Harness（DSH）宿主内把任务交给已获授权的会话。本版默认启用 **A 模式：定向授权 + 每单人工放行**，复用 DSH 原生会话和审批界面，不额外启动服务或监听端口。
+在同一个 DeepSeek Harness（DSH）宿主中，通过会话关系画布设置定向派单权限。没有连线不能派单，主管任命不授予派单权。
 
 ## 下载与安装
 
-- [0.2.0 Release](https://github.com/3SONGAFFF/dsh-custom-plugins/releases/tag/dsh-gui-dispatch-v0.2.0)：下载 `dsh-gui-dispatch-0.2.0.tgz` 和同名 `.sha256`，不要使用 GitHub 自动生成的整仓 Source code 压缩包。
-- 用 `Get-FileHash .\dsh-gui-dispatch-0.2.0.tgz -Algorithm SHA256`（Windows PowerShell）或 `shasum -a 256 dsh-gui-dispatch-0.2.0.tgz` 校验，再在 DSH 插件管理中选择 `.tgz` 添加。建议先在隔离配置验证，不与另一安装来源同时启用。
-- 包清单声明 DSH `>=0.2.1-0 <0.3.0-0` 和 Node.js `^22.19.0 || >=24.0.0`。清单范围不代表各版本均做过实装；见对应 Release 的验证说明。
+- [0.3.0 Release](https://github.com/3SONGAFFF/dsh-custom-plugins/releases/tag/dsh-gui-dispatch-v0.3.0)：下载 `dsh-gui-dispatch-0.3.0.tgz` 及同名 `.sha256`，不要使用整仓 Source code 压缩包。[上一版 0.2.0](https://github.com/3SONGAFFF/dsh-custom-plugins/releases/tag/dsh-gui-dispatch-v0.2.0)仍可下载。
+- 用 `Get-FileHash .\dsh-gui-dispatch-0.3.0.tgz -Algorithm SHA256`（Windows PowerShell）或 `shasum -a 256 dsh-gui-dispatch-0.3.0.tgz` 校验。再在 DSH 插件管理中选择 `.tgz` 添加，建议先在隔离配置验证。同一个配置不要同时启用两份。
+- 包声明 DSH `>=0.2.2-rc.5 <0.3.0-0`、Node.js `^22.19.0 || >=24.0.0`。声明范围不代表各版本均实装验证。
+- **升级或回退前备份** `$DSH_HOME/gui-dispatch/approved-board-v1.json`。该台账可能含任务正文和结果，请按会话数据保护；回退不要默认复用新版写入的台账。
 
-## 如何派单
+## 会话关系画布
 
-1. 在 **设置 → 大总管控制台 → 会话与通讯 → 显式派单授权** 设置单向授权。任命主管不授予派单权，新会话默认无权，反向派单须另授权。
-2. 发起会话可用 `gui_workspaces_list` 查询可派目标，再用 `gui_send({ sessionId, text })` 生成工单草稿；生成草稿不发送任务。
-3. `gui_request_dispatch_review({ id })` 会在发起会话打开 DSH 原生审批卡。核对目标和正文并一次性放行后，宿主才会异步投递。设置页只能查看工单，不提供放行入口。
-4. 已投递不等于已完成。回执按工单请求 ID 匹配；不明确的结果保留为待核对，不自动重发或回注原会话。撤销定向授权将阻止尚未投递的工单，不撤回已交给宿主的任务。
+1. 打开 **设置 → 会话关系画布**，选择 DSH 原生工作区中的现有会话。会话右栏的「派单关系」只读显示直接收发关系，不显示工单正文。移出画布会撤销关联方向，不会删除真实会话。
+2. 从发出方连到接收方；右键可调整方向，双向边的两个方向分别设置审批。**新建方向默认直发；从上一版升级保留的原有审批边仍逐单放行。** 需要逐单审批时请在对应方向启用。
+3. `gui_workspaces_list` 查询可派目标。`gui_send({ sessionId, text })` 在直发边直接提交；在审批边只生成草稿，须用 `gui_request_dispatch_review({ id })` 唤起发起会话的原生审批卡。宿主已接收不代表任务完成；接收结果不明时先核对，不要重复调用。
+4. 回执匹配请求 ID、任务正文及目标回合；对不上时保留为待核对，不自动重发。自动回执不附结果正文。已交给宿主的任务不因撤销授权而被撤回；接单后的执行权限仍由 DSH 决定。
 
-A 模式不会自动导入旧授权；旧 HTTP 直发、主动探活和自动汇报投递暂停，不影响 DSH 原生用户发送消息。工单存储在当前宿主的 `$DSH_HOME/gui-dispatch/approved-board-v1.json`，可能包含任务正文和结果；请按会话数据保护。首版最多保留 500 张工单，达到上限时不会自动清理。一套 `DSH_HOME` 只运行一个 A 模式写入宿主。接单后的执行权限仍由 DSH 决定。
+## 从源码验证
 
-## 源码验证
-
-建议用 Node.js 24 在隔离目录运行 `corepack pnpm install --frozen-lockfile --ignore-scripts`，随后执行 `npm run verify`（类型检查、ESLint 和测试）。公开版本以相应 Release 标签为准，不以 `main` 最新提交作为安装版本。首个公开版尚无上一公开版，可停用插件以退出该功能。
+使用 Node.js 24，在独立目录运行 `corepack pnpm install --frozen-lockfile --ignore-scripts` 和 `npm run verify`。验证会构建浏览器入口及第三方许可清单，随后执行类型检查、ESLint 和测试。本地 `link:` 安装前需要先构建；Release 的 `.tgz` 已包含构建产物。
 
 ## English
 
-GUI Session Dispatch passes tasks between explicitly authorized sessions on the same DSH host. A dispatch starts as a draft; only a one-time human approval in the originating DSH session lets the host dispatch it. The host accepting a task is not proof it completed. Approval does not grant permission for actions taken by the receiving session. Download the versioned `.tgz` from Releases and verify its SHA-256 before testing it in an isolated DSH profile.
+GUI Session Dispatch lets you manage directional dispatch permissions on a session relationship canvas within a single DSH host. Newly authorized directions default to direct dispatch; migrated approval-required edges keep that requirement. Configure one-time human approval per direction if needed. Download the versioned `.tgz` from Releases and verify its SHA-256. Back up the dispatch ledger before upgrading or rolling back.

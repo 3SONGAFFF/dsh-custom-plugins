@@ -30,6 +30,31 @@ test('editing a queued message preserves its native anchor but must not return a
   assert.doesNotMatch(result?.text ?? '', /different work/)
 })
 
+const recallSource = { kind: 'plugin:openviking-memory', plugin: 'openviking-memory', form: 'recall' }
+const extra = (source) => ({ type: 'user/message', data: { source, content: [{ type: 'text', text: '<openviking-context>mock</openviking-context>' }] } })
+
+test('OpenViking recall metadata does not make an exact dispatch turn mixed', () => {
+  for (const entries of [[extra(recallSource), input('request-a')], [input('request-a'), extra(recallSource)]]) {
+    const capture = createTurnCapture('request-a', 'expected')
+    for (const event of [start(1), ...entries, output(1, 'ok')]) capture.observe(event)
+    assert.deepEqual(capture.observe(end(1)), { status: 'done', text: 'ok' })
+  }
+})
+
+test('recall-like text, other metadata and any additional RPC still block result capture', () => {
+  for (const source of [
+    { kind: 'user' }, { ...recallSource, form: 'other' }, { ...recallSource, plugin: 'other' },
+    { ...recallSource, kind: 'plugin:other' }, { ...recallSource, rpcId: 'another-request' },
+    { ...recallSource, rpcId: 'request-a' },
+  ]) {
+    const capture = createTurnCapture('request-a', 'expected')
+    for (const event of [start(1), input('request-a'), extra(source), output(1, 'private')]) capture.observe(event)
+    const result = capture.observe(end(1))
+    assert.equal(result?.status, 'uncertain')
+    assert.doesNotMatch(result?.text ?? '', /private/)
+  }
+})
+
 test('a native runtime-context event is not a second user input', () => {
   const capture = createTurnCapture('request-a', 'expected')
   for (const event of [start(1), input('request-a'), { type: 'user/message', data: { source: { kind: 'runtime-context' } } }, output(1, 'ok')]) capture.observe(event)

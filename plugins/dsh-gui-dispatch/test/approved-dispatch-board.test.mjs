@@ -77,6 +77,91 @@ test('restart never replays a claim or in-progress submission', () => {
   assert.throws(() => resumed.claim(card.id, roster), { code: 'board/state' })
 })
 
+const command = (board, body, rows = roster) => board.command({ revision: board.snapshot().revision, ...body }, rows)
+const direction = (ab, ba) => ({ type: 'directions', a: options.from, b: options.to, ab, ba })
+
+test('legacy ledger keeps IDs, facts, history, and manual policy across canvas writes', () => {
+  const id = 'old-edge'
+  const oldCard = { id: 'old-draft', edgeId: id, fingerprint: 'exact-legacy-fingerprint', ...options, status: /** @type {const} */ ('draft'), createdAt: 1, updatedAt: 2 }
+  const writes = []
+  const legacy = { version: /** @type {const} */ (1), global: options.from, workspaceLeads: [{ workspaceId: 'ws-b', sessionId: options.to }],
+    edges: [{ id, from: options.from, to: options.to, fromWorkspace: 'ws-a', toWorkspace: 'ws-b' }], orders: [oldCard] }
+  const board = createDispatchBoard({ load: () => legacy, save: (value) => { writes.push(value) } })
+  assert.deepEqual(board.project(roster).canvas, { revision: 0, positions: {} })
+  assert.equal(board.snapshot().edges[0].requiresApproval, true)
+  assert.equal(writes.length, 0)
+  command(board, { type: 'move', positions: [{ sessionId: options.from, x: 4, y: -5 }] })
+  const [saved] = writes
+  assert.deepEqual(saved.positions, [{ sessionId: options.from, workspaceId: 'ws-a', x: 4, y: -5 }])
+  assert.deepEqual(saved.orders, [oldCard])
+  assert.deepEqual(saved.edges, [{ ...legacy.edges[0], requiresApproval: true }])
+  assert.deepEqual(saved.workspaceLeads, legacy.workspaceLeads)
+  assert.equal(board.approve(oldCard.id, oldCard.fingerprint, roster).status, 'approved')
+})
+
+test('bidirectional grants preserve untouched policy/identity; reversal is atomic', () => {
+  const { board, reopen } = fixture()
+  const manual = grant(board)
+  const card = draft(board)
+  board.approve(card.id, card.fingerprint, roster)
+  command(board, direction(true, true))
+  const [ab, ba] = board.snapshot().edges
+  assert.deepEqual(ab, manual)
+  assert.equal(ba.requiresApproval, false)
+  command(board, direction(false, true))
+  assert.deepEqual(reopen().snapshot().edges, [ba])
+  assert.equal(board.snapshot().orders[0].status, 'revoked')
+  assert.throws(() => board.claim(card.id, roster), { code: 'board/state' })
+  assert.throws(() => board.prepareSend(options, roster, () => {}), { code: 'board/no-edge' })
+})
+
+test('policy change rotates only the changed direction, even after toggling back', () => {
+  const { board } = fixture()
+  const manual = grant(board)
+  const card = draft(board)
+  command(board, direction(true, true))
+  const reverse = board.snapshot().edges[1]
+  command(board, { type: 'approval', edgeId: manual.id, required: true })
+  assert.deepEqual(board.snapshot().edges[0], manual)
+  command(board, { type: 'approval', edgeId: manual.id, required: false })
+  const [direct] = board.snapshot().edges
+  const order = board.prepareSend(options, roster, () => {})
+  assert.equal(order.status, 'sending')
+  command(board, { type: 'approval', edgeId: direct.id, required: true })
+  assert.notEqual(board.snapshot().edges[0].id, manual.id)
+  assert.deepEqual(board.snapshot().edges[1], reverse)
+  assert.equal(board.snapshot().orders.find((item) => item.id === card.id).status, 'revoked')
+  assert.equal(board.mayDeliver(order.id, roster), false)
+  board.finish(order.id, 'done', 'Board only.')
+  assert.equal(board.mayReturn(order.id, roster), false)
+})
+
+test('layout uses native workspace bindings; deletion of offline fallback nodes is atomic', () => {
+  const { board } = fixture()
+  const manual = grant(board)
+  const card = draft(board)
+  board.assign('global', options.from, roster)
+  board.assign('workspace', options.to, roster)
+  command(board, { type: 'move', positions: [{ sessionId: options.from, x: 3, y: 5 }] })
+  const moved = new Map(roster).set(options.from, { workspaceId: 'ws-c' })
+  assert.deepEqual(board.project(moved).canvas.positions, {})
+  assert.equal(board.project(moved).state.edges[0].stale, true)
+  command(board, { type: 'move', positions: [{ sessionId: options.from, x: 7, y: 8 }] }, moved)
+  assert.deepEqual(board.project(moved).canvas.positions, { [options.from]: { x: 7, y: 8 } })
+  assert.equal(board.project(moved).state.edges[0].stale, true)
+  assert.equal(board.snapshot().edges[0].id, manual.id)
+  const previous = board.snapshot()
+  assert.throws(() => command(board, { type: 'delete', sessionIds: [options.from], edgeIds: ['missing'] }, new Map()), { code: 'board/stale' })
+  assert.deepEqual(board.snapshot(), previous)
+  command(board, { type: 'delete', sessionIds: [options.from, options.to], edgeIds: [] }, new Map())
+  const snapshot = board.snapshot()
+  assert.equal(snapshot.global, null)
+  assert.deepEqual(snapshot.workspaceLeads, [])
+  assert.deepEqual(snapshot.edges, [])
+  assert.deepEqual(snapshot.positions, [])
+  assert.equal(snapshot.orders.find((entry) => entry.id === card.id).status, 'revoked')
+})
+
 test('an archived, vanished or moved endpoint is not approved', () => {
   const { board } = fixture()
   grant(board)

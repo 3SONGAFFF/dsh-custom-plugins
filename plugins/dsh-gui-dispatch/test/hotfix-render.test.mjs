@@ -217,9 +217,9 @@ test('自测5 行按钮禁止换行与收缩', () => {
 
 /* ================= 第 6 项：版本 ================= */
 
-test('自测6 版本号为 0.2.0', () => {
+test('画布大迭代独立标记为 0.3.0', () => {
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
-  assert.equal(pkg.version, '0.2.0')
+  assert.equal(pkg.version, '0.3.0')
 })
 
 /* ================= 第 7 项：名字不被挤成零宽 ================= */

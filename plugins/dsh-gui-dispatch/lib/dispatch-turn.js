@@ -1,6 +1,45 @@
 export const DISPATCH_REQUEST_PREFIX = 'gui-dispatch-approved-'
 export const RECEIPT_REQUEST_PREFIX = 'gui-dispatch-result-'
 
+const MAX_ACTIVE_ORIGINS = 2_048
+
+/** Track only current observed native turns; no transcript scans or retained
+ * history. Unknown/overflow origins fail closed until a fresh turn starts. */
+export function createDispatchOriginTracker() {
+  /** @type {Map<string, {turn:number, user:boolean, forwarded:boolean}>} */
+  const active = new Map()
+  return {
+    /** @param {string} sessionId */
+    observe(sessionId, event) {
+      if (event?.type === 'turn/start') {
+        active.delete(sessionId)
+        if (Number.isSafeInteger(event.data?.turn) && active.size < MAX_ACTIVE_ORIGINS) {
+          active.set(sessionId, { turn: event.data.turn, user: false, forwarded: false })
+        }
+        return
+      }
+      const current = active.get(sessionId)
+      if (!current) return
+      if (event?.type === 'turn/end' && event.data?.turn === current.turn) {
+        active.delete(sessionId)
+      } else if (event?.type === 'user/message') {
+        const source = event.data?.source
+        const requestId = source?.rpcId
+        current.forwarded ||= typeof requestId === 'string' && (requestId.startsWith(DISPATCH_REQUEST_PREFIX) || requestId.startsWith(RECEIPT_REQUEST_PREFIX))
+        current.user ||= source?.kind === 'user'
+      }
+    },
+    /** @param {string} sessionId */
+    forget(sessionId) { active.delete(sessionId) },
+    /** @param {string} sessionId */
+    permits(sessionId) {
+      const current = active.get(sessionId)
+      return current?.user === true && !current.forwarded
+    },
+    clear() { active.clear() },
+  }
+}
+
 /** @typedef {{status: 'done'|'failed'|'uncertain', text: string}} TurnOutcome */
 
 /**
@@ -29,6 +68,10 @@ export function createTurnCapture(rpcId, approvedText) {
       } else if (event?.type === 'user/message') {
         const source = event.data?.source
         if (source?.kind === 'runtime-context') return
+        // Ignore only the host-recorded OpenViking recall event, not text
+        // that looks like recall or any event carrying a submission anchor.
+        if (source?.kind === 'plugin:openviking-memory' && source.plugin === 'openviking-memory' &&
+            source.form === 'recall' && !Object.hasOwn(source, 'rpcId')) return
         if (source?.rpcId === rpcId) {
           mixed ||= other || seen
           seen = true

@@ -5,7 +5,7 @@ export default [
   js.configs.recommended,
   {
     // Host half + pure core run under Node ESM.
-    files: ['lib/**/*.js', 'test/**/*.mjs'],
+    files: ['lib/**/*.js', 'test/**/*.mjs', 'scripts/**/*.mjs'],
     languageOptions: {
       ecmaVersion: 2023,
       sourceType: 'module',
@@ -61,5 +61,11 @@ export default [
       'no-implicit-coercion': 'error',
     },
   },
-  { ignores: ['node_modules/**', '**/*.bak*', '.git/**'] },
+  {
+    files: ['lib/**/*.jsx'],
+    languageOptions: { ecmaVersion: 2023, parserOptions: { ecmaFeatures: { jsx: true } }, globals: globals.browser },
+    // ESLint's core rule does not count JSX references; esbuild still checks imports.
+    rules: { 'no-unused-vars': 'off', eqeqeq: ['error', 'always'] },
+  },
+  { ignores: ['node_modules/**', '**/*.bak*', '.git/**', 'lib/client.bundle.js'] },
 ]

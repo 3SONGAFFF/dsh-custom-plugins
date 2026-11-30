@@ -58,6 +58,31 @@ test('an approval sends once; matching result is returned to the original sender
   assert.equal(f.submitted[1].requestId, RECEIPT_REQUEST_PREFIX + f.card.id)
 })
 
+test('direct sends allow only one native submission per active target and settle callers on disposal', async (t) => {
+  const board = createDispatchBoard({ load: () => undefined, save: () => {} })
+  board.command({ revision: 0, type: 'directions', a: from, b: to, ab: true, ba: false }, rows)
+  const requests = []
+  const runner = createApprovedDispatchRunner({ board, roster: async () => ({ rows }), prompt: (request) => {
+    requests.push(request)
+    return new Promise(() => {})
+  } })
+  t.after(() => runner.dispose())
+  const signal = new AbortController().signal
+  const pending = runner.send({ from, to, text: 'First' }, signal, () => {})
+  await setImmediate()
+  const busy = await runner.send({ from, to, text: 'Second' }, signal, () => {})
+  assert.equal(busy.status, 'failed')
+  assert.equal(busy.submitted, false)
+  assert.equal(requests.length, 1)
+  await runner.dispose()
+  assert.equal((await pending).submitted, null)
+  // Disposed instances do not write late outcomes. Reopen marks the first
+  // accepted-unknown sending record uncertain and never submits it again.
+  const reopened = createDispatchBoard({ load: () => board.snapshot(), save: () => {} })
+  assert.deepEqual(reopened.snapshot().orders.map((item) => item.status), ['uncertain', 'failed'])
+  assert.equal(requests.length, 1)
+})
+
 test('revocation before approval blocks admission and revocation after admission suppresses receipt', async (t) => {
   const before = fixture()
   const after = fixture()

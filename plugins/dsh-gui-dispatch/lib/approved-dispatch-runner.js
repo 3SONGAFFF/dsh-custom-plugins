@@ -29,24 +29,26 @@ export function createApprovedDispatchRunner({ board, roster, prompt, notice, ch
     try { changed() } catch (error) { log(error) }
   }
 
-  /** @param {string} id */
-  async function deliver(id) {
+  /** @typedef {{status:'submitted'|'failed'|'uncertain', submitted:boolean|null}} Admission */
+  /** @param {string} id @param {{item:import('./approved-dispatch-board.js').Order, rows:import('./approved-dispatch-board.js').Roster, signal:AbortSignal, settle:(status:Admission)=>void}} [direct] */
+  async function deliver(id, direct) {
     const scope = AbortSignal.any([owner.signal, AbortSignal.timeout(waitMs)])
     let to
     let ownsTarget = false
-    let claimed = false
+    let claimed = Boolean(direct)
+    let attempted = false
     let timer
     let onAbort
     try {
-      const { rows } = await bounded(scope, () => roster(scope))
-      scope.throwIfAborted()
-      const draft = board.snapshot().orders.find((item) => item.id === id)
-      if (!draft) return
-      const item = board.claim(id, rows)
+      const rows = direct ? direct.rows : (await bounded(scope, () => roster(scope))).rows
+      const admission = direct ? AbortSignal.any([scope, direct.signal]) : scope
+      admission.throwIfAborted()
+      const item = direct?.item ?? board.claim(id, rows)
       to = item.to
       claimed = true
-      if (active.has(item.to)) {
-        board.finish(id, 'failed', '目标已有一张在途工单；本单未投递。')
+      if (active.has(item.to) || (direct && rows.get(item.to)?.running === true)) {
+        board.finish(id, 'failed', '目标正在运行或已有在途工单；本单未投递。')
+        direct?.settle({ status: 'failed', submitted: false })
         return
       }
       const requestId = DISPATCH_REQUEST_PREFIX + item.id
@@ -63,10 +65,15 @@ export function createApprovedDispatchRunner({ board, roster, prompt, notice, ch
       // prompt is the submission boundary; it does not mean task completion.
       if (!board.mayDeliver(id, rows)) {
         board.finish(id, 'failed', '派单前授权已被撤销。')
+        direct?.settle({ status: 'failed', submitted: false })
         return
       }
-      const accepted = await bounded(scope, () => prompt({ sessionId: item.to, requestId, mode: 'queue', content: [{ type: 'text', text: item.text }] }, scope))
+      const accepted = await bounded(admission, () => {
+        attempted = true
+        return prompt({ sessionId: item.to, requestId, mode: 'queue', content: [{ type: 'text', text: item.text }] }, admission)
+      })
       if (accepted?.accepted !== true) throw new Error('missing admission acknowledgement')
+      direct?.settle({ status: 'submitted', submitted: true })
       publish()
       const final = await result
       owner.signal.throwIfAborted()
@@ -82,7 +89,8 @@ export function createApprovedDispatchRunner({ board, roster, prompt, notice, ch
       if (owner.signal.aborted) return
       const current = board.snapshot().orders.find((item) => item.id === id)
       if (claimed && current?.status === 'sending') {
-        board.finish(id, 'uncertain', '宿主接收或完成状态待核对；不会自动重发。')
+        board.finish(id, attempted ? 'uncertain' : 'failed', attempted
+          ? '宿主接收或完成状态待核对；不会自动重发。' : '派单前校验未通过；本单未提交宿主。')
       } else if (!claimed && current?.status === 'approved') {
         board.failBeforeSubmission(id, '派单前会话目录不可用或授权已变更；本单未提交宿主。')
       }
@@ -91,11 +99,32 @@ export function createApprovedDispatchRunner({ board, roster, prompt, notice, ch
       if (timer) clearTimeout(timer)
       if (onAbort) scope.removeEventListener('abort', onAbort)
       if (ownsTarget) active.delete(to)
+      direct?.settle(attempted ? { status: 'uncertain', submitted: null } : { status: 'failed', submitted: false })
       publish()
     }
   }
 
+  /** @param {Promise<void>} delivery */
+  function track(delivery) {
+    const job = delivery.catch(log).finally(() => deliveries.delete(job))
+    deliveries.add(job)
+  }
+
   return {
+    /** Wait only for explicit admission, not for recipient completion. @param {{from:string,to:string,text:string}} input @param {AbortSignal} signal @param {() => void} checkDirect */
+    async send(input, signal, checkDirect) {
+      const scope = AbortSignal.any([owner.signal, signal])
+      const { rows } = await bounded(scope, () => roster(scope))
+      scope.throwIfAborted()
+      const item = board.prepareSend(input, rows, checkDirect)
+      if (item.status === 'draft') {
+        publish()
+        return { id: item.id, status: 'draft', submitted: false }
+      }
+      /** @type {Admission} */
+      const admission = await new Promise((settle) => track(deliver(item.id, { item, rows, signal: scope, settle })))
+      return { id: item.id, ...admission }
+    },
     observe(sessionId, event) {
       const pending = active.get(sessionId)
       if (!pending) return
@@ -128,8 +157,7 @@ export function createApprovedDispatchRunner({ board, roster, prompt, notice, ch
         board.approve(id, item.fingerprint, refreshed.rows)
         // The caller never awaits the recipient's execution. The owning effect
         // nevertheless drains state writers before it can be reloaded.
-        const job = deliver(id).catch(log).finally(() => deliveries.delete(job))
-        deliveries.add(job)
+        track(deliver(id))
         return 'approved'
       } finally {
         reviewing.delete(id)

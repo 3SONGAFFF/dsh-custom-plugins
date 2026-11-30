@@ -1,5 +1,3 @@
-import { normalizeSessionId } from './core.js'
-
 /** @typedef {{id:string, workspaceId:string|null, title:string, archived:boolean, running:boolean}} RosterRow */
 function unavailable() {
   return Object.assign(new Error('宿主会话目录暂不可用，未授权派单。'), { code: 'board/directory-unavailable' })
@@ -30,9 +28,15 @@ export async function loadDispatchRoster(registry, controller, signal = new Abor
   /** @type {Map<string, RosterRow>} */
   const rows = new Map()
   for (const entry of summaries.items) {
-    const id = normalizeSessionId(entry?.sessionId)
-    if (!id?.startsWith('session-') || entry.origin === 'subagent' || conflicted.has(id)) continue
-    const nativeTitle = entry.projections?.values?.title
+    // Keep the native ID unchanged. On cache miss the cold list reports
+    // blank=false even when it has no evidence; don't expose those rows yet.
+    const id = entry?.sessionId
+    const values = entry?.projections?.values
+    const feishuDm = typeof id === 'string' && id === id.trim() && /^im:feishu_[a-zA-Z0-9_-]+:dm:[0-9]+:oc_[a-zA-Z0-9]+$/u.test(id)
+    const eligibleId = typeof id === 'string' && (id.startsWith('session-') || feishuDm)
+    if (!eligibleId || entry.blank !== false || values?.sessionListMetadata?.blank !== false ||
+        entry.origin === 'subagent' || conflicted.has(id) || archivedSet.has(id) || !owner.has(id)) continue
+    const nativeTitle = values.title
     const title = typeof nativeTitle === 'string' ? nativeTitle : nativeTitle?.title
     rows.set(id, {
       id, workspaceId: owner.get(id) ?? null,
